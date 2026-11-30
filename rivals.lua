@@ -1,327 +1,433 @@
 --// Servisler
-
 local Players = game:GetService("Players")
-
 local RunService = game:GetService("RunService")
-
 local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 
-local Camera = workspace.CurrentCamera
-
-
-
---// Ayarlar & Durumlar (Toggle Değişkenleri)
-
+--// Ayarlar
 local Settings = {
+    MenuKey = Enum.KeyCode.Insert,
+    ESPKey = Enum.KeyCode.P,
+    FlyKey = Enum.KeyCode.F,
+    NextTargetKey = Enum.KeyCode.Right,
+    PrevTargetKey = Enum.KeyCode.Left,
+    AimButton = Enum.UserInputType.MouseButton2,
 
-    MenuKey = Enum.KeyCode.Insert,       -- Menüyü açıp kapatma (INS)
+    MenuOpened = true,
+    ESPEnabled = true,
+    FlyEnabled = false,
 
-    ESPKey = Enum.KeyCode.P,            -- ESP'yi açıp kapatma (P)
+    WallCheck = true,
+    UseMousePos = false,       -- false: ekran merkezi, true: fare
+    AimPart = "Head",
+    FOV = 450,                 -- uzaktakileri de almak için geniş FOV
+    InstantSnap = true,        -- true: tak diye kafaya yapışır
+    AimSpeed = 50,
+    PredictionTime = 0.03,
+    TargetGraceTime = 0.2,
 
-    FlyKey = Enum.KeyCode.F,            -- Süzülme/Uçuş modunu açıp kapatma (F)
-
-    AutoAimButton = Enum.UserInputType.MouseButton2, -- Sağ Tık (Auto-Aim)
-
-   
-
-    MenuOpened = true,                  -- Menü durumu
-
-    ESPEnabled = true,                  -- ESP durumu
-
-    FlyEnabled = false,                 -- Uçuş/Süzülme durumu
-
-    AimPart = "Head",                   -- Hedef bölge (Kafa)
-
-    FOV = 150,                          -- Görüş açısı yarıçapı
-
-    FlySpeed = 50                       -- Uçuş hızı
-
+    FlySpeed = 50,
 }
 
+--// Durum
+local lockedTarget = nil
+local lastVisibleTime = 0
+local wasAiming = false
+local bodyVelocity, bodyGyro
 
+local function GetCamera()
+    return workspace.CurrentCamera
+end
 
---// Uçuş (Fly) İçin Fizik Değişkenleri
+--// ============ GUI ============
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("AimMenu")
+if oldGui then oldGui:Destroy() end
 
-local bodyVelocity = nil
+local gui = Instance.new("ScreenGui")
+gui.Name = "AimMenu"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = playerGui
 
-local bodyGyro = nil
+local fovCircle = Instance.new("Frame")
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.BackgroundTransparency = 1
+fovCircle.Parent = gui
+Instance.new("UICorner", fovCircle).CornerRadius = UDim.new(1, 0)
 
+local fovStroke = Instance.new("UIStroke", fovCircle)
+fovStroke.Color = Color3.new(1, 1, 1)
+fovStroke.Thickness = 1
+fovStroke.Transparency = 0.5
 
+local menu = Instance.new("TextLabel")
+menu.Size = UDim2.fromOffset(240, 155)
+menu.Position = UDim2.fromOffset(15, 15)
+menu.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+menu.BackgroundTransparency = 0.25
+menu.TextColor3 = Color3.new(1, 1, 1)
+menu.Font = Enum.Font.Code
+menu.TextSize = 14
+menu.TextXAlignment = Enum.TextXAlignment.Left
+menu.TextYAlignment = Enum.TextYAlignment.Top
+menu.Parent = gui
+Instance.new("UICorner", menu).CornerRadius = UDim.new(0, 6)
+Instance.new("UIPadding", menu).PaddingLeft = UDim.new(0, 8)
+
+local function IsAliveTarget(player)
+    if not player or player == LocalPlayer or player.Parent ~= Players then
+        return false
+    end
+    local char = player.Character
+    if not char or not char.Parent then
+        return false
+    end
+
+    local part = char:FindFirstChild(Settings.AimPart)
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not part or not part:IsA("BasePart") or not hum then
+        return false
+    end
+
+    if hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Dead then
+        return false
+    end
+
+    return true, char, part, hum
+end
+
+local function updateMenu()
+    menu.Visible = Settings.MenuOpened
+    local function s(v) return v and "AÇIK" or "KAPALI" end
+    local targetName = (lockedTarget and IsAliveTarget(lockedTarget)) and lockedTarget.Name or "-"
+
+    menu.Text = table.concat({
+        "\n[INS]  Menü",
+        "[P]    ESP: " .. s(Settings.ESPEnabled),
+        "[F]    Uçuş: " .. s(Settings.FlyEnabled),
+        "[RMB]  Aimbot (basılı tut)",
+        "[← →]  Hedef değiştir",
+        "Duvar kontrolü: " .. s(Settings.WallCheck),
+        "Hedef: " .. targetName,
+    }, "\n")
+end
+
+--// ============ UÇUŞ ============
+local function ClearFlyForces(character)
+    if bodyVelocity then bodyVelocity:Destroy() bodyVelocity = nil end
+    if bodyGyro then bodyGyro:Destroy() bodyGyro = nil end
+
+    local char = character or LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.PlatformStand = false end
+end
 
 local function ToggleFly(state)
-
     local character = LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
 
-    if not character or not character:FindFirstChild("HumanoidRootPart") then return end
-
-    local rootPart = character.HumanoidRootPart
-
-
-
-    if state then
-
-        bodyVelocity = Instance.new("BodyVelocity")
-
-        bodyVelocity.Velocity = Vector3.new(0, 0, 0)
-
-        bodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-
-        bodyVelocity.Parent = rootPart
-
-
-
-        bodyGyro = Instance.new("BodyGyro")
-
-        bodyGyro.CFrame = rootPart.CFrame
-
-        bodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-
-        bodyGyro.Parent = rootPart
-
-       
-
-        print("Süzülme / Uçuş Modu: Aktif")
-
-    else
-
-        if bodyVelocity then bodyVelocity:Destroy() bodyVelocity = nil end
-
-        if bodyGyro then bodyGyro:Destroy() bodyGyro = nil end
-
-        print("Süzülme / Uçuş Modu: Devre Dışı")
-
+    ClearFlyForces(character)
+    if not state then return end
+    if not root or not hum then
+        Settings.FlyEnabled = false
+        return
     end
 
+    bodyVelocity = Instance.new("BodyVelocity")
+    bodyVelocity.Velocity = Vector3.zero
+    bodyVelocity.MaxForce = Vector3.one * math.huge
+    bodyVelocity.Parent = root
+
+    bodyGyro = Instance.new("BodyGyro")
+    bodyGyro.CFrame = root.CFrame
+    bodyGyro.MaxTorque = Vector3.one * math.huge
+    bodyGyro.P = 20000
+    bodyGyro.Parent = root
+
+    hum.PlatformStand = true
 end
 
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+    Settings.FlyEnabled = false
+    ClearFlyForces(newChar)
+    updateMenu()
+end)
 
+Players.PlayerRemoving:Connect(function(player)
+    if player == lockedTarget then
+        lockedTarget = nil
+        updateMenu()
+    end
+end)
 
---// ESP Highlight Yönetimi
-
+--// ============ ESP ============
 local function SetupESP(player)
-
     if player == LocalPlayer then return end
 
-   
+    local function apply(character)
+        if not character then return end
+        local old = character:FindFirstChild("ESPHighlight")
+        if old then old:Destroy() end
 
-    local function applyHighlight(character)
-
-        if not character:FindFirstChild("ESPHighlight") then
-
-            local highlight = Instance.new("Highlight")
-
-            highlight.Name = "ESPHighlight"
-
-            highlight.Adornee = character
-
-            highlight.FillColor = Color3.fromRGB(255, 0, 0)
-
-            highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
-
-            highlight.FillTransparency = 0.5
-
-            highlight.Parent = character
-
-            highlight.Enabled = Settings.ESPEnabled
-
-        end
-
+        local h = Instance.new("Highlight")
+        h.Name = "ESPHighlight"
+        h.Adornee = character
+        h.FillColor = Color3.fromRGB(255, 0, 0)
+        h.OutlineColor = Color3.new(1, 1, 1)
+        h.FillTransparency = 0.5
+        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        h.Enabled = Settings.ESPEnabled
+        h.Parent = character
     end
 
-   
-
-    player.CharacterAdded:Connect(applyHighlight)
-
-    if player.Character then
-
-        applyHighlight(player.Character)
-
-    end
-
+    player.CharacterAdded:Connect(apply)
+    if player.Character then apply(player.Character) end
 end
 
-
-
-for _, player in ipairs(Players:GetPlayers()) do
-
-    SetupESP(player)
-
-end
-
+for _, p in ipairs(Players:GetPlayers()) do SetupESP(p) end
 Players.PlayerAdded:Connect(SetupESP)
 
+--// ============ GÖRÜNÜRLÜK ============
+local function IsTargetVisible(targetCharacter, targetPart)
+    if not Settings.WallCheck then return true end
+    local cam = GetCamera()
+    if not cam then return false end
 
+    local origin = cam.CFrame.Position
+    local goal = targetPart.Position
+    local delta = goal - origin
+    if delta.Magnitude <= 0.01 then return true end
 
---// Tuş Atamaları ve Kontroller (InputBegan)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = { targetCharacter }
+    if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+    params.FilterDescendantsInstances = ignore
 
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    local currentOrigin = origin
+    for _ = 1, 6 do
+        local remaining = goal - currentOrigin
+        if remaining.Magnitude <= 0.01 then return true end
 
-    if input.KeyCode == Settings.MenuKey then
+        local result = workspace:Raycast(currentOrigin, remaining, params)
+        if not result then return true end
 
-        Settings.MenuOpened = not Settings.MenuOpened
-
-        print("Menü Durumu:", Settings.MenuOpened and "Açık" or "Kapalı")
-
-       
-
-    elseif input.KeyCode == Settings.ESPKey then
-
-        Settings.ESPEnabled = not Settings.ESPEnabled
-
-        print("ESP Durumu:", Settings.ESPEnabled and "Aktif" or "Devre Dışı")
-
-       
-
-        for _, player in ipairs(Players:GetPlayers()) do
-
-            if player.Character and player.Character:FindFirstChild("ESPHighlight") then
-
-                player.Character.ESPHighlight.Enabled = Settings.ESPEnabled
-
-            end
-
+        local hit = result.Instance
+        if hit.Transparency >= 0.85 or not hit.CanCollide then
+            table.insert(ignore, hit)
+            params.FilterDescendantsInstances = ignore
+            currentOrigin = result.Position + remaining.Unit * 0.05
+        else
+            return false
         end
-
-       
-
-    elseif input.KeyCode == Settings.FlyKey then
-
-        Settings.FlyEnabled = not Settings.FlyEnabled
-
-        ToggleFly(Settings.FlyEnabled)
-
     end
 
-end)
-
-
-
---// Ekran Merkezine En Yakın Oyuncuyu Bulma
-
-local function GetClosestPlayer()
-
-    local closestPlayer = nil
-
-    local shortestDistance = Settings.FOV
-
-
-
-    for _, player in ipairs(Players:GetPlayers()) do
-
-        if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild(Settings.AimPart) then
-
-            local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
-
-            if humanoid and humanoid.Health > 0 then
-
-                local targetPart = player.Character[Settings.AimPart]
-
-                local screenPoint, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
-
-               
-
-                if onScreen then
-
-                    local mouseLocation = UserInputService:GetMouseLocation()
-
-                    local distance = (Vector2.new(screenPoint.X, screenPoint.Y) - mouseLocation).Magnitude
-
-                   
-
-                    if distance < shortestDistance then
-
-                        shortestDistance = distance
-
-                        closestPlayer = player
-
-                    end
-
-                end
-
-            end
-
-        end
-
-    end
-
-   
-
-    return closestPlayer
-
+    return false
 end
 
+--// ============ HEDEF SEÇİMİ ============
+local function GetReferencePoint()
+    local cam = GetCamera()
+    if Settings.UseMousePos then
+        return UserInputService:GetMouseLocation()
+    end
+    return cam and (cam.ViewportSize / 2) or Vector2.zero
+end
 
+local function GetCandidates()
+    local list = {}
+    local cam = GetCamera()
+    if not cam then return list end
 
---// Ana Döngü (RenderStepped: Auto-Aim ve Fly Güncellemeleri)
+    local ref = GetReferencePoint()
 
-RunService.RenderStepped:Connect(function()
-
-    -- 1. Sağ Tık Auto-Aim Mantığı
-
-    if UserInputService:IsMouseButtonPressed(Settings.AutoAimButton) then
-
-        local target = GetClosestPlayer()
-
-        if target and target.Character and target.Character:FindFirstChild(Settings.AimPart) then
-
-            local targetPos = target.Character[Settings.AimPart].Position
-
-            Camera.CFrame = CFrame.new(Camera.CFrame.Position, targetPos)
-
+    for _, player in ipairs(Players:GetPlayers()) do
+        local ok, char, part = IsAliveTarget(player)
+        if ok then
+            local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+            if onScreen and sp.Z > 0 then
+                local screenDist = (Vector2.new(sp.X, sp.Y) - ref).Magnitude
+                if screenDist <= Settings.FOV and IsTargetVisible(char, part) then
+                    table.insert(list, { player = player, dist = screenDist })
+                end
+            end
         end
-
     end
 
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list
+end
 
-
-    -- 2. F Tuşu Uçuş/Süzülme Hareket Mantığı
-
-    if Settings.FlyEnabled then
-
-        local character = LocalPlayer.Character
-
-        if character and character:FindFirstChild("HumanoidRootPart") and bodyVelocity and bodyGyro then
-
-            local rootPart = character.HumanoidRootPart
-
-            local moveDirection = Vector3.new(0, 0, 0)
-
-           
-
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then
-
-                moveDirection = moveDirection + Camera.CFrame.LookVector
-
-            end
-
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then
-
-                moveDirection = moveDirection - Camera.CFrame.LookVector
-
-            end
-
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then
-
-                moveDirection = moveDirection - Camera.CFrame.RightVector
-
-            end
-
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then
-
-                moveDirection = moveDirection + Camera.CFrame.RightVector
-
-            end
-
-           
-
-            bodyVelocity.Velocity = moveDirection * Settings.FlySpeed
-
-            bodyGyro.CFrame = Camera.CFrame
-
-        end
-
+local function CycleTarget(direction)
+    local list = GetCandidates()
+    if #list == 0 then
+        lockedTarget = nil
+        updateMenu()
+        return
     end
 
+    local index = 0
+    for i, c in ipairs(list) do
+        if c.player == lockedTarget then
+            index = i
+            break
+        end
+    end
+
+    index = ((index - 1 + direction) % #list) + 1
+    lockedTarget = list[index].player
+    lastVisibleTime = os.clock()
+    updateMenu()
+end
+
+--// ============ TUŞLAR ============
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    local key = input.KeyCode
+
+    if key == Settings.MenuKey then
+        Settings.MenuOpened = not Settings.MenuOpened
+        updateMenu()
+
+    elseif key == Settings.ESPKey then
+        Settings.ESPEnabled = not Settings.ESPEnabled
+        for _, p in ipairs(Players:GetPlayers()) do
+            local h = p.Character and p.Character:FindFirstChild("ESPHighlight")
+            if h then h.Enabled = Settings.ESPEnabled end
+        end
+        updateMenu()
+
+    elseif key == Settings.FlyKey then
+        Settings.FlyEnabled = not Settings.FlyEnabled
+        ToggleFly(Settings.FlyEnabled)
+        updateMenu()
+
+    elseif key == Settings.NextTargetKey then
+        CycleTarget(1)
+
+    elseif key == Settings.PrevTargetKey then
+        CycleTarget(-1)
+    end
 end)
+
+--// ============ ANA DÖNGÜ ============
+pcall(function()
+    RunService:UnbindFromRenderStep("AimAndFly")
+end)
+
+RunService:BindToRenderStep("AimAndFly", Enum.RenderPriority.Last.Value, function(dt)
+    local cam = GetCamera()
+    if not cam then return end
+
+    dt = math.clamp(dt, 0, 0.05)
+    local now = os.clock()
+
+    -- FOV çemberi
+    local ref = GetReferencePoint()
+    fovCircle.Visible = Settings.MenuOpened
+    fovCircle.Size = UDim2.fromOffset(Settings.FOV * 2, Settings.FOV * 2)
+    fovCircle.Position = UDim2.fromOffset(ref.X, ref.Y)
+
+    -- Kilitli hedef öldüyse veya oyundan çıktıysa hemen bırak
+    if lockedTarget and not IsAliveTarget(lockedTarget) then
+        lockedTarget = nil
+        updateMenu()
+    end
+
+    -- 1. Aimbot (sadece seçili tek kişiye kilitlenir)
+    local aiming = UserInputService:IsMouseButtonPressed(Settings.AimButton)
+
+    if aiming then
+        local valid, char, part = IsAliveTarget(lockedTarget)
+        if valid then
+            local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+            local visible = onScreen and sp.Z > 0 and IsTargetVisible(char, part)
+
+            if visible then
+                lastVisibleTime = now
+            elseif (now - lastVisibleTime) > Settings.TargetGraceTime then
+                -- Sadece mevcut kilitli hedefi bırakır; başka birine kendiliğinden atlamaz
+                lockedTarget = nil
+                valid = false
+                updateMenu()
+            end
+        end
+
+        -- Henüz kilitli kişi yoksa bir kez en yakındaki canlı hedefe kilitlenir
+        if not valid and not lockedTarget then
+            local list = GetCandidates()
+            if list[1] then
+                lockedTarget = list[1].player
+                lastVisibleTime = now
+                updateMenu()
+            end
+        end
+
+        local ok, targetChar, aimPart = IsAliveTarget(lockedTarget)
+        if ok then
+            local aimPos = aimPart.Position
+
+            if Settings.PredictionTime > 0 then
+                local root = targetChar:FindFirstChild("HumanoidRootPart")
+                local vel = (root and root:IsA("BasePart")) and root.AssemblyLinearVelocity or Vector3.zero
+                aimPos += vel * Settings.PredictionTime
+            end
+
+            local camPos = cam.CFrame.Position
+            if Settings.InstantSnap then
+                cam.CFrame = CFrame.lookAt(camPos, aimPos)
+            else
+                local toTarget = aimPos - camPos
+                if toTarget.Magnitude > 0.001 then
+                    local targetLook = toTarget.Unit
+                    local currentLook = cam.CFrame.LookVector
+                    local alpha = math.clamp(1 - math.exp(-Settings.AimSpeed * dt), 0, 1)
+                    local blendedLook = currentLook:Lerp(targetLook, alpha)
+                    if blendedLook.Magnitude > 0.0001 then
+                        cam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit)
+                    end
+                end
+            end
+        end
+    elseif wasAiming then
+        if lockedTarget ~= nil then
+            lockedTarget = nil
+            updateMenu()
+        end
+    end
+    wasAiming = aiming
+
+    -- 2. Uçuş
+    if Settings.FlyEnabled then
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+
+        if not root or not bodyVelocity or not bodyGyro then
+            ToggleFly(true)
+        end
+
+        if bodyVelocity and bodyGyro and root then
+            local dir = Vector3.zero
+            local cf = cam.CFrame
+
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.yAxis end
+
+            if dir.Magnitude > 0 then dir = dir.Unit end
+
+            bodyVelocity.Velocity = dir * Settings.FlySpeed
+            bodyGyro.CFrame = cf
+        end
+    elseif bodyVelocity or bodyGyro then
+        ClearFlyForces()
+    end
+end)
+
+updateMenu()
