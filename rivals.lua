@@ -18,11 +18,12 @@ local Settings = {
     ESPEnabled = true,
     FlyEnabled = false,
 
+    TeamCheck = false,
     WallCheck = true,
     UseMousePos = false,       -- false: ekran merkezi, true: fare
     AimPart = "Head",
-    FOV = 450,                 -- uzaktakileri de almak için geniş FOV
-    InstantSnap = true,        -- true: tak diye kafaya yapışır
+    FOV = 450,
+    InstantSnap = true,        -- true: anında kilitlenir, false: yumuşak geçiş
     AimSpeed = 50,
     PredictionTime = 0.03,
     TargetGraceTime = 0.2,
@@ -52,6 +53,7 @@ gui.IgnoreGuiInset = true
 gui.Parent = playerGui
 
 local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FOVCircle"
 fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
 fovCircle.BackgroundTransparency = 1
 fovCircle.Parent = gui
@@ -63,7 +65,9 @@ fovStroke.Thickness = 1
 fovStroke.Transparency = 0.5
 
 local menu = Instance.new("TextLabel")
-menu.Size = UDim2.fromOffset(240, 155)
+menu.Name = "MenuPanel"
+menu.Size = UDim2.fromOffset(245, 0)
+menu.AutomaticSize = Enum.AutomaticSize.Y
 menu.Position = UDim2.fromOffset(15, 15)
 menu.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
 menu.BackgroundTransparency = 0.25
@@ -74,12 +78,21 @@ menu.TextXAlignment = Enum.TextXAlignment.Left
 menu.TextYAlignment = Enum.TextYAlignment.Top
 menu.Parent = gui
 Instance.new("UICorner", menu).CornerRadius = UDim.new(0, 6)
-Instance.new("UIPadding", menu).PaddingLeft = UDim.new(0, 8)
+
+local menuPadding = Instance.new("UIPadding", menu)
+menuPadding.PaddingTop = UDim.new(0, 6)
+menuPadding.PaddingBottom = UDim.new(0, 8)
+menuPadding.PaddingLeft = UDim.new(0, 10)
+menuPadding.PaddingRight = UDim.new(0, 10)
 
 local function IsAliveTarget(player)
     if not player or player == LocalPlayer or player.Parent ~= Players then
         return false
     end
+    if Settings.TeamCheck and LocalPlayer.Team and player.Team == LocalPlayer.Team then
+        return false
+    end
+
     local char = player.Character
     if not char or not char.Parent then
         return false
@@ -104,12 +117,12 @@ local function updateMenu()
     local targetName = (lockedTarget and IsAliveTarget(lockedTarget)) and lockedTarget.Name or "-"
 
     menu.Text = table.concat({
-        "\n[INS]  Menü",
+        "[INS]  Menü",
         "[P]    ESP: " .. s(Settings.ESPEnabled),
         "[F]    Uçuş: " .. s(Settings.FlyEnabled),
         "[RMB]  Aimbot (basılı tut)",
         "[← →]  Hedef değiştir",
-        "Duvar kontrolü: " .. s(Settings.WallCheck),
+        "Takım: " .. s(Settings.TeamCheck) .. " | Duvar: " .. s(Settings.WallCheck),
         "Hedef: " .. targetName,
     }, "\n")
 end
@@ -120,8 +133,16 @@ local function ClearFlyForces(character)
     if bodyGyro then bodyGyro:Destroy() bodyGyro = nil end
 
     local char = character or LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum then hum.PlatformStand = false end
+
+    if root and root:IsA("BasePart") then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+    if hum then
+        hum.PlatformStand = false
+    end
 end
 
 local function ToggleFly(state)
@@ -208,10 +229,12 @@ local function IsTargetVisible(targetCharacter, targetPart)
     params.FilterDescendantsInstances = ignore
 
     local currentOrigin = origin
-    for _ = 1, 6 do
+    for _ = 1, 8 do
         local remaining = goal - currentOrigin
-        if remaining.Magnitude <= 0.01 then return true end
+        local dist = remaining.Magnitude
+        if dist <= 0.01 then return true end
 
+        local dir = remaining / dist
         local result = workspace:Raycast(currentOrigin, remaining, params)
         if not result then return true end
 
@@ -219,7 +242,7 @@ local function IsTargetVisible(targetCharacter, targetPart)
         if hit.Transparency >= 0.85 or not hit.CanCollide then
             table.insert(ignore, hit)
             params.FilterDescendantsInstances = ignore
-            currentOrigin = result.Position + remaining.Unit * 0.05
+            currentOrigin = result.Position + dir * 0.06
         else
             return false
         end
@@ -349,14 +372,12 @@ RunService:BindToRenderStep("AimAndFly", Enum.RenderPriority.Last.Value, functio
             if visible then
                 lastVisibleTime = now
             elseif (now - lastVisibleTime) > Settings.TargetGraceTime then
-                -- Sadece mevcut kilitli hedefi bırakır; başka birine kendiliğinden atlamaz
                 lockedTarget = nil
                 valid = false
                 updateMenu()
             end
         end
 
-        -- Henüz kilitli kişi yoksa bir kez en yakındaki canlı hedefe kilitlenir
         if not valid and not lockedTarget then
             local list = GetCandidates()
             if list[1] then
